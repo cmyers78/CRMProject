@@ -31,7 +31,29 @@ Customer IDs are UUID strings generated in `InsertCustomer`, not by the client.
 
 The owner is learning Go (and learning how to work with Claude Code) as the project goes. When working in this repo:
 - Explain any Go concept the first time it appears (e.g. interfaces, generics, `context`, error wrapping, goroutines), briefly and in plain terms.
-- When unsure about a change or which approach to take, ask first instead of deciding.
+- When unsure about a change or which approach to take, ask first instead of deciding. (In a `/batch-work` run, all questions are asked up front in the interview; after the plan is approved, don't ask, take the conservative option and log it. See Batch mode below.)
 - Add to this section as the owner finds what works well.
 - Work in small steps and verify each one is clean (build, vet, gofmt, full tests) before starting the next. Write tests for each change and report what was added and why.
 - After every bug fix, finish with a short summary of: the bug, the fix implemented, the blast radius (what else could be affected), and whether a new test should be added.
+
+## Batch mode
+
+Used with the `/batch-work` skill (interview, then action, then report). The skill defines the process; this section holds this project's authorization and gate.
+
+**Authorization, granted for approved batch runs only** (outside a batch run, still ask before committing or pushing):
+- Commit incrementally without asking: one signed commit per concern, dependencies first, each verified on its own staged snapshot.
+- Push once at the end, to the current feature branch only. Never push to `main`, never force-push, never rewrite pushed history.
+- If GPG signing fails, stop and report. Don't use `--no-gpg-sign` unless told to.
+
+**Quality gate**, all must pass before every commit and before the push:
+1. `gofmt -l .` prints nothing
+2. `go build ./...`
+3. `go vet ./...`
+4. `go test -count=1 ./...`
+5. Every new or changed behavior has a happy-path and an error-path test, and each new test was shown to fail against the old code.
+
+**Verifying a commit:** export the staged snapshot and run the gate there: `T=$(mktemp -d) && git checkout-index -a --prefix="$T/" && (cd "$T" && <gate>)`. Don't use `git stash` (with staged deletions it deletes ignored files such as `.idea/` from disk).
+
+**Stop and report instead of continuing:** the same gate step fails after two fix attempts; a step needs a destructive or irreversible action not in the approved plan; a task turns out to contradict the plan; signing or auth problems.
+
+**Learning project:** in the final report, explain each new Go concept used (the owner reads the report, not the live run).
