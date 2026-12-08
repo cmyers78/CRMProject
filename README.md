@@ -51,4 +51,4 @@ Rules: `name` is required, and at least one of `email` or `phone` is required. E
 | 422 | Body wasn't valid JSON |
 | 500 | Unexpected server error |
 
-Not-found, conflict, and server errors return a JSON body like `{"error": "customer not found"}`.
+Every error response has the same JSON body, e.g. `{"error": "customer not found"}` or `{"error": "name is required and cannot be empty"}`.

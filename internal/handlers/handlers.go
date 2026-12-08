@@ -60,13 +60,13 @@ func (h *Handlers) CreateNewCustomer(writer http.ResponseWriter, req *http.Reque
 	// 2. this does a lot of work: read the body, decode it and assign it to newEntry
 	err := json.NewDecoder(req.Body).Decode(&newEntry)
 	if err != nil {
-		writeResponse(writer, newEntry, http.StatusUnprocessableEntity)
+		writeError(writer, http.StatusUnprocessableEntity, msgInvalidJSON)
 		return
 	}
 	// 3. Validate new entry (i.e. name and email/phone cannot be empty)
 	if validationError := newEntry.Validate(); validationError != nil {
 		slog.Warn("create customer: validation failed", "err", validationError)
-		writeResponse(writer, newEntry, http.StatusBadRequest)
+		writeError(writer, http.StatusBadRequest, validationError.Error())
 		return
 	}
 	// 4. Store it; the database generates the id
@@ -85,7 +85,7 @@ func (h *Handlers) DeleteCustomer(writer http.ResponseWriter, req *http.Request)
 	id := extractOne("id", req)
 	// NOTE: Validation of id
 	if id == "" {
-		writeResponse(writer, id, http.StatusBadRequest)
+		writeError(writer, http.StatusBadRequest, msgIDRequired)
 		return
 	}
 	cst, err := database.GetCustomer(id, h.db)
@@ -107,14 +107,14 @@ func (h *Handlers) UpdateCustomer(writer http.ResponseWriter, req *http.Request)
 	id := extractOne("id", req)
 	// NOTE: Validation of id
 	if id == "" {
-		writeResponse(writer, id, http.StatusBadRequest)
+		writeError(writer, http.StatusBadRequest, msgIDRequired)
 		return
 	}
 
 	var newEntry models.Customer
 	err := json.NewDecoder(req.Body).Decode(&newEntry)
 	if err != nil {
-		writeResponse(writer, newEntry, http.StatusUnprocessableEntity)
+		writeError(writer, http.StatusUnprocessableEntity, msgInvalidJSON)
 		return
 	}
 	newEntry.ID = id
@@ -122,7 +122,7 @@ func (h *Handlers) UpdateCustomer(writer http.ResponseWriter, req *http.Request)
 	// An update must obey the same rules as a create.
 	if validationError := newEntry.Validate(); validationError != nil {
 		slog.Warn("update customer: validation failed", "id", id, "err", validationError)
-		writeResponse(writer, newEntry, http.StatusBadRequest)
+		writeError(writer, http.StatusBadRequest, validationError.Error())
 		return
 	}
 
@@ -145,6 +145,19 @@ func writeResponse(writer http.ResponseWriter, data any, statusCode int) {
 	_ = json.NewEncoder(writer).Encode(data)
 }
 
+// Client-facing messages that more than one handler uses.
+const (
+	msgInvalidJSON = "request body is not valid JSON"
+	msgIDRequired  = "customer id is required"
+)
+
+// writeError sends the one error shape every failing response uses:
+// {"error": "<message>"}. Callers must pass a message that is safe to show to
+// a client (never raw database or driver text).
+func writeError(writer http.ResponseWriter, statusCode int, message string) {
+	writeResponse(writer, map[string]string{"error": message}, statusCode)
+}
+
 // writeStoreError maps an error from the database layer to an HTTP response.
 // Known conditions get a specific status and a client-safe message. Anything
 // else is logged in full here (server-side) and the client only sees a generic
@@ -152,12 +165,12 @@ func writeResponse(writer http.ResponseWriter, data any, statusCode int) {
 func writeStoreError(writer http.ResponseWriter, op string, err error) {
 	switch {
 	case errors.Is(err, database.ErrNotFound):
-		writeResponse(writer, map[string]string{"error": "customer not found"}, http.StatusNotFound)
+		writeError(writer, http.StatusNotFound, "customer not found")
 	case errors.Is(err, database.ErrDuplicateEmail):
-		writeResponse(writer, map[string]string{"error": "a customer with that email already exists"}, http.StatusConflict)
+		writeError(writer, http.StatusConflict, "a customer with that email already exists")
 	default:
 		slog.Error("database error", "op", op, "err", err)
-		writeResponse(writer, map[string]string{"error": "internal server error"}, http.StatusInternalServerError)
+		writeError(writer, http.StatusInternalServerError, "internal server error")
 	}
 }
 

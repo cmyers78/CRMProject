@@ -549,3 +549,132 @@ func assertGenericServerError(t *testing.T, rr *httptest.ResponseRecorder) {
 		}
 	}
 }
+
+// ---- error response contract ----
+
+// Every failing response, from every handler, must have the same shape:
+// the given status, a JSON Content-Type, and a body of exactly {"error": "<msg>"}.
+// Each case builds its own database and returns the recorder to check.
+func TestErrorResponses_ShareOneJSONShape(t *testing.T) {
+	// freshDB returns a handler set over an empty database that is closed when the test ends.
+	freshDB := func(t *testing.T) (*Handlers, *sql.DB) {
+		t.Helper()
+		db := setupTestDB(t)
+		t.Cleanup(func() { _ = db.Close() })
+		return NewHandlers(db), db
+	}
+	// brokenDB returns handlers whose database is already closed, so every query fails.
+	brokenDB := func(t *testing.T) *Handlers {
+		t.Helper()
+		db := setupTestDB(t)
+		_ = db.Close()
+		return NewHandlers(db)
+	}
+	badJSON := func(method, path, id string, h http.HandlerFunc) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader("{not json"))
+		if id != "" {
+			req = mux.SetURLVars(req, map[string]string{"id": id})
+		}
+		rr := httptest.NewRecorder()
+		h(rr, req)
+		return rr
+	}
+
+	tests := []struct {
+		name         string
+		wantStatus   int
+		wantContains string // text the message must include ("" = any non-empty message)
+		run          func(t *testing.T) *httptest.ResponseRecorder
+	}{
+		{"create: invalid JSON", http.StatusUnprocessableEntity, "JSON", func(t *testing.T) *httptest.ResponseRecorder {
+			h, _ := freshDB(t)
+			return badJSON(http.MethodPost, "/customers", "", h.CreateNewCustomer)
+		}},
+		{"create: validation failure", http.StatusBadRequest, "name", func(t *testing.T) *httptest.ResponseRecorder {
+			h, _ := freshDB(t)
+			return do(t, h.CreateNewCustomer, http.MethodPost, "", models.Customer{Name: ""})
+		}},
+		{"create: missing contact info", http.StatusBadRequest, "email", func(t *testing.T) *httptest.ResponseRecorder {
+			h, _ := freshDB(t)
+			return do(t, h.CreateNewCustomer, http.MethodPost, "", models.Customer{Name: "No Contact"})
+		}},
+		{"create: duplicate email", http.StatusConflict, "email", func(t *testing.T) *httptest.ResponseRecorder {
+			h, db := freshDB(t)
+			seedCustomer(t, db, "1", "taken@example.com")
+			return do(t, h.CreateNewCustomer, http.MethodPost, "", validCustomer("taken@example.com"))
+		}},
+		{"update: invalid JSON", http.StatusUnprocessableEntity, "JSON", func(t *testing.T) *httptest.ResponseRecorder {
+			h, db := freshDB(t)
+			seedCustomer(t, db, "1", "one@example.com")
+			return badJSON(http.MethodPut, "/customers/1", "1", h.UpdateCustomer)
+		}},
+		{"update: validation failure", http.StatusBadRequest, "name", func(t *testing.T) *httptest.ResponseRecorder {
+			h, db := freshDB(t)
+			seedCustomer(t, db, "1", "one@example.com")
+			return do(t, h.UpdateCustomer, http.MethodPut, "1", models.Customer{Name: " ", Email: "x@example.com"})
+		}},
+		{"update: empty id", http.StatusBadRequest, "id", func(t *testing.T) *httptest.ResponseRecorder {
+			h, _ := freshDB(t)
+			return do(t, h.UpdateCustomer, http.MethodPut, "", validCustomer("a@example.com"))
+		}},
+		{"update: not found", http.StatusNotFound, "not found", func(t *testing.T) *httptest.ResponseRecorder {
+			h, _ := freshDB(t)
+			return do(t, h.UpdateCustomer, http.MethodPut, "nope", validCustomer("a@example.com"))
+		}},
+		{"update: duplicate email", http.StatusConflict, "email", func(t *testing.T) *httptest.ResponseRecorder {
+			h, db := freshDB(t)
+			seedCustomer(t, db, "1", "one@example.com")
+			seedCustomer(t, db, "2", "two@example.com")
+			return do(t, h.UpdateCustomer, http.MethodPut, "2", validCustomer("one@example.com"))
+		}},
+		{"update: database down", http.StatusInternalServerError, "", func(t *testing.T) *httptest.ResponseRecorder {
+			return do(t, brokenDB(t).UpdateCustomer, http.MethodPut, "1", validCustomer("a@example.com"))
+		}},
+		{"delete: empty id", http.StatusBadRequest, "id", func(t *testing.T) *httptest.ResponseRecorder {
+			h, _ := freshDB(t)
+			return do(t, h.DeleteCustomer, http.MethodDelete, "", nil)
+		}},
+		{"delete: not found", http.StatusNotFound, "not found", func(t *testing.T) *httptest.ResponseRecorder {
+			h, _ := freshDB(t)
+			return do(t, h.DeleteCustomer, http.MethodDelete, "nope", nil)
+		}},
+		{"delete: database down", http.StatusInternalServerError, "", func(t *testing.T) *httptest.ResponseRecorder {
+			return do(t, brokenDB(t).DeleteCustomer, http.MethodDelete, "1", nil)
+		}},
+		{"get one: not found", http.StatusNotFound, "not found", func(t *testing.T) *httptest.ResponseRecorder {
+			h, _ := freshDB(t)
+			return do(t, h.RetrieveSingleCustomer, http.MethodGet, "nope", nil)
+		}},
+		{"get one: database down", http.StatusInternalServerError, "", func(t *testing.T) *httptest.ResponseRecorder {
+			return do(t, brokenDB(t).RetrieveSingleCustomer, http.MethodGet, "1", nil)
+		}},
+		{"get all: database down", http.StatusInternalServerError, "", func(t *testing.T) *httptest.ResponseRecorder {
+			return do(t, brokenDB(t).RetrieveAllCustomers, http.MethodGet, "", nil)
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := tc.run(t)
+
+			if rr.Code != tc.wantStatus {
+				t.Errorf("status = %d, want %d (body %q)", rr.Code, tc.wantStatus, rr.Body.String())
+			}
+			if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
+				t.Errorf("Content-Type = %q, want application/json", ct)
+			}
+			// Decoding into map[string]string fails if any value isn't a string,
+			// and the length check rejects extra keys such as an echoed customer.
+			var body map[string]string
+			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+				t.Fatalf("body %q is not a JSON object of strings: %v", rr.Body.String(), err)
+			}
+			if len(body) != 1 || body["error"] == "" {
+				t.Fatalf("body = %v, want exactly one non-empty \"error\" key", body)
+			}
+			if tc.wantContains != "" && !strings.Contains(strings.ToLower(body["error"]), strings.ToLower(tc.wantContains)) {
+				t.Errorf("error message %q should mention %q", body["error"], tc.wantContains)
+			}
+		})
+	}
+}
