@@ -18,6 +18,19 @@ type Customer struct {
 //var myMap map[string]string // nil
 //var myMap2 map[int]int      // nil
 
+// Validate checks the minimum rules for a customer record: a non-blank name,
+// and at least one of email or phone.
+//
+// TODO: these rules are deliberately minimal and TEMPORARY. Further validation
+// is needed in the future, for example:
+//   - Role is currently optional (an empty role is accepted). Decide whether it
+//     should be required.
+//   - Email is only checked for being non-blank, not for a valid format
+//     ("not-an-email" is accepted).
+//   - Phone has no format check either.
+//
+// If these rules change, update TestCustomer_Validate to match; some cases
+// there ("role is not required") document the current behavior.
 func (c Customer) Validate() error {
 	if strings.TrimSpace(c.Name) == "" {
 		return errors.New("name is required and cannot be empty")
