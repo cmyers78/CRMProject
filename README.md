@@ -28,7 +28,7 @@ To run the tests: `go test ./...`
 | POST | `/customers` | Create a customer from a JSON body |
 | PUT | `/customers/{id}` | Replace a customer (the `{id}` in the URL decides which one) |
 | DELETE | `/customers/{id}` | Delete a customer and return it |
-| GET | `/` | Static info page (needs the `static/` folder next to the built binary, so it isn't served by `go run`) |
+| GET | `/` | Static info page (needs the `static/` folder next to the built binary, so it isn't served by `go run`; build with `go build -o crmServer ./cmd/crm` in the project root) |
 
 Example body for `POST` / `PUT`:
 

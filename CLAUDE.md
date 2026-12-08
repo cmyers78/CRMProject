@@ -23,10 +23,9 @@ Customer IDs are UUID strings generated in `InsertCustomer`, not by the client.
 
 ## Gotchas
 
-- `ShowHomePage` resolves `static/static.html` relative to the **executable's directory** (`os.Executable()`), not the working directory. Under `go run` the executable is in a temp dir, so `/` won't find the file. Build the binary into the project root (as the checked-in `crmServer` binary is) to serve the page.
+- `ShowHomePage` resolves `static/static.html` relative to the **executable's directory** (`os.Executable()`), not the working directory. Under `go run` the executable is in a temp dir, so `/` won't find the file. To serve the page, build into the project root and run from there: `go build -o crmServer ./cmd/crm && ./crmServer` (`/crmServer` is git-ignored).
 - Handler and database tests use in-memory SQLite (`:memory:`) with the real schema from `database.CreateTables`. An in-memory DB lives inside a single connection, so test helpers call `SetMaxOpenConns(1)` and the tests must not run in parallel.
 - Error flow: the database layer returns sentinel errors (`database.ErrNotFound`, `database.ErrDuplicateEmail`); handlers map them in `writeStoreError` (404, 409, otherwise a generic 500 with the detail logged via `slog`). Every error response, from any handler, must be `{"error": "<message>"}` via `writeError`; `TestErrorResponses_ShareOneJSONShape` enforces this, so add a case there for any new error path. Keep new handlers going through it so internal error text never reaches a response body. `UpdateCustomer` and `DeleteCustomer` return `ErrNotFound` when no row matches (SQL itself doesn't treat that as an error), so don't add a separate existence check just to produce a 404 (the DELETE handler's lookup exists only to return the deleted record in the response).
-- The `crmServer` binary is tracked in git and there is no `.gitignore` (`crm.db` and `.idea/` aren't ignored either).
 
 ## Working style
 

@@ -1,0 +1,13 @@
+# Build output (build with: go build -o crmServer ./cmd/crm)
+/crmServer
+/crm
+*.test
+
+# Local SQLite database and its journal/WAL files
+crm.db*
+
+# macOS
+.DS_Store
+
+# GoLand / IntelliJ settings
+.idea/
