@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Commands
 
-- Run server: `go run ./cmd/crm` (the README's `go run cmd/main.go` is outdated). Listens on `127.0.0.1:3000` by default (localhost only); override with `-addr host:port`, e.g. `go run ./cmd/crm -addr 127.0.0.1:8080`. A non-loopback address logs a warning. Creates/uses `crm.db` in the current working directory.
+- Run server: `go run ./cmd/crm`. Listens on `127.0.0.1:3000` by default (localhost only); override with `-addr host:port`, e.g. `go run ./cmd/crm -addr 127.0.0.1:8080`. A non-loopback address logs a warning. Creates/uses `crm.db` in the current working directory.
 - Test all: `go test ./...`
 - Single test: `go test ./internal/handlers -run TestRetrieveAllCustomers -v`
 - After adding dependencies: `go mod tidy`

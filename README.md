@@ -1,26 +1,54 @@
 # CRM Backend Project - Go - Udacity
 
 ## Overview
-This project serves to demonstrate how Go can be used to leverage updating a database through routes via the gorillaMux package.  
-
-Users can make API calls via Postman, RapidAPI, or some other such tool to get a list of customers, add/delete customers, update customer information, or retrieve information about a single customer.
+A small REST API for managing customers, built with Go, [gorilla/mux](https://github.com/gorilla/mux) and SQLite. Use Postman, RapidAPI, `curl`, or a similar tool to list, add, update, delete, and look up customers.
 
 ## How to run
-The main.go file is located in the `cmd` folder.  To run the application locally, navigate to the project and type `go run cmd/main.go`
-
-This will prompt you to decided whether you want to start the sever. Selecting yes will proceed.
-
-Using Postman or RapidApi you can make various calls.  Endpoints are as follows:
-
-### BaseURL: `http://localhost:3000/` Static webpage with information about the projects
-### GET `/customers ` Retrieve all customers
-### GET `/customers/{id}` Retrieves a specific customer by their unique ID
-### POST `/customers` Will take a JSON body and add a new customer
-`Adding a customer example`
-```json
-
-{"Name":"Hank Hill","Role":"Assistant Manager - Propane & Propane accessories","Email":"hank.hill@nosuchco.com","Phone":"765-678-2342","Contacted":true}
+From the project root:
 
 ```
-### DELETE `/customers/{id}` Will delete a specific customer by their unique ID
-### PUT `/customers/{id}` Will update information for a specific customer by their unique ID
+go run ./cmd/crm
+```
+
+The server listens on `http://127.0.0.1:3000` (this machine only) and stores data in `crm.db` in the directory you run it from. To use another address:
+
+```
+go run ./cmd/crm -addr 127.0.0.1:8080
+```
+
+Passing an address that isn't localhost (e.g. `0.0.0.0:3000`) makes the API reachable from other machines and logs a warning.
+
+To run the tests: `go test ./...`
+
+## Endpoints
+| Method | Path | Description |
+|---|---|---|
+| GET | `/customers` | List all customers |
+| GET | `/customers/{id}` | Get one customer |
+| POST | `/customers` | Create a customer from a JSON body |
+| PUT | `/customers/{id}` | Replace a customer (the `{id}` in the URL decides which one) |
+| DELETE | `/customers/{id}` | Delete a customer and return it |
+| GET | `/` | Static info page (needs the `static/` folder next to the built binary, so it isn't served by `go run`) |
+
+Example body for `POST` / `PUT`:
+
+```json
+{"name":"Hank Hill","role":"Assistant Manager - Propane & Propane accessories","email":"hank.hill@nosuchco.com","phone":"765-678-2342","contacted":true}
+```
+
+`PUT` replaces the whole record, so fields you leave out are cleared; send every field you want to keep.
+
+Rules: `name` is required, and at least one of `email` or `phone` is required. Emails must be unique.
+
+## Responses
+| Status | Meaning |
+|---|---|
+| 200 | OK (GET, PUT, DELETE) |
+| 201 | Customer created (POST) |
+| 400 | Failed validation |
+| 404 | No customer with that ID |
+| 409 | A customer with that email already exists |
+| 422 | Body wasn't valid JSON |
+| 500 | Unexpected server error |
+
+Not-found, conflict, and server errors return a JSON body like `{"error": "customer not found"}`.
