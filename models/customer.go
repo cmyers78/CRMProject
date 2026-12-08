@@ -37,7 +37,7 @@ func (c Customer) Validate() error {
 	}
 
 	if strings.TrimSpace(c.Email) == "" && strings.TrimSpace(c.Phone) == "" {
-		return errors.New("email or Phone Number is required and cannot be empty")
+		return errors.New("email or phone number is required and cannot be empty")
 	}
 	return nil
 }
