@@ -1,38 +1,33 @@
 package handlers
 
 import (
-	"bytes"
+	"CRMBackendProject/internal/database"
 	"CRMBackendProject/models"
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
-	_ "github.com/mattn/go-sqlite3"
 )
 
+// setupTestDB returns an empty in-memory database using the REAL schema from
+// database.CreateTables, so tests see the same constraints (NOT NULL, UNIQUE
+// email) as production.
+//
+// NOT useful with parallel testing: ":memory:" databases are per-connection, so
+// the pool is pinned to a single connection and tests share nothing.
 func setupTestDB(t *testing.T) *sql.DB {
-	// Create an in-memory database (exists only during test)
-	db, err := sql.Open("sqlite3", ":memory:")
+	t.Helper()
+	db, err := database.InitDB(":memory:")
 	if err != nil {
 		t.Fatalf("Failed to open test database: %v", err)
 	}
-
-	// Create the customers table
-	createTableSQL := `
-	CREATE TABLE customers (
-		id TEXT PRIMARY KEY,
-		name TEXT NOT NULL,
-		role TEXT,
-		email TEXT,
-		phone TEXT,
-		contacted BOOLEAN
-	);`
-
-	_, err = db.Exec(createTableSQL)
-	if err != nil {
+	db.SetMaxOpenConns(1)
+	if err := database.CreateTables(db); err != nil {
 		t.Fatalf("Failed to create customers table: %v", err)
 	}
 	return db
@@ -163,48 +158,48 @@ func TestDeleteCustomer(t *testing.T) {
 }
 
 func TestCreateNewCustomer(t *testing.T) {
-    db := setupTestDB(t)
-    defer db.Close()
+	db := setupTestDB(t)
+	defer db.Close()
 
-    h := NewHandlers(db)
+	h := NewHandlers(db)
 
-    // Create the customer data to send
-    newCustomer := models.Customer{
-        Name:  "Jane Doe",
-        Role:  "Tester",
-        Email: "jane@example.com",
-        Phone: "555-9999",
-    }
+	// Create the customer data to send
+	newCustomer := models.Customer{
+		Name:  "Jane Doe",
+		Role:  "Tester",
+		Email: "jane@example.com",
+		Phone: "555-9999",
+	}
 
-    // Convert to JSON
-    jsonData, _ := json.Marshal(newCustomer)
+	// Convert to JSON
+	jsonData, _ := json.Marshal(newCustomer)
 
-    // Create POST request with JSON body
-    req := httptest.NewRequest("POST", "/customers", bytes.NewBuffer(jsonData))
-    rr := httptest.NewRecorder()
+	// Create POST request with JSON body
+	req := httptest.NewRequest("POST", "/customers", bytes.NewBuffer(jsonData))
+	rr := httptest.NewRecorder()
 
-    h.CreateNewCustomer(rr, req)
+	h.CreateNewCustomer(rr, req)
 
-    // Check status is 201 Created
-    if rr.Code != http.StatusCreated {
-        t.Errorf("Expected status 201, got %d", rr.Code)
-    }
+	// Check status is 201 Created
+	if rr.Code != http.StatusCreated {
+		t.Errorf("Expected status 201, got %d", rr.Code)
+	}
 
-    // Parse response
-    var createdCustomer models.Customer
-    json.NewDecoder(rr.Body).Decode(&createdCustomer)
+	// Parse response
+	var createdCustomer models.Customer
+	json.NewDecoder(rr.Body).Decode(&createdCustomer)
 
-    // Verify it has an ID
-    if createdCustomer.ID == "" {
-        t.Errorf("Expected customer to have an ID, got empty string")
-    }
+	// Verify it has an ID
+	if createdCustomer.ID == "" {
+		t.Errorf("Expected customer to have an ID, got empty string")
+	}
 
-    // Verify name matches
-    if createdCustomer.Name != "Jane Doe" {
-        t.Errorf("Expected name 'Jane Doe', got '%s'", createdCustomer.Name)
-    }
+	// Verify name matches
+	if createdCustomer.Name != "Jane Doe" {
+		t.Errorf("Expected name 'Jane Doe', got '%s'", createdCustomer.Name)
+	}
 
-    // Query database to verify it was actually inserted
+	// Query database to verify it was actually inserted
 	var dbCustomer models.Customer
 
 	row := db.QueryRow("SELECT id, name, role, email, phone, contacted FROM customers WHERE id = ?", createdCustomer.ID)
@@ -213,12 +208,12 @@ func TestCreateNewCustomer(t *testing.T) {
 	if err != nil {
 		t.Errorf("Customer was not inserted into database: %v", err)
 	}
-	
+
 	if dbCustomer.Name != "Jane Doe" {
-    	t.Errorf("Database customer name mismatch: expected 'Jane Doe', got '%s'", dbCustomer.Name)
+		t.Errorf("Database customer name mismatch: expected 'Jane Doe', got '%s'", dbCustomer.Name)
 	}
 	if dbCustomer.Role != "Tester" {
-    	t.Errorf("Database customer role mismatch: expected 'Manager', got '%s'", dbCustomer.Role)
+		t.Errorf("Database customer role mismatch: expected 'Manager', got '%s'", dbCustomer.Role)
 	}
 }
 
@@ -228,11 +223,11 @@ func TestUpdateCustomer(t *testing.T) {
 	h := NewHandlers(db)
 
 	initialCustomer := models.Customer{
-    Name:      "Old Name",
-    Role:      "Old Role",
-    Email:     "old@example.com",
-    Phone:     "111-1111",
-    Contacted: false,
+		Name:      "Old Name",
+		Role:      "Old Role",
+		Email:     "old@example.com",
+		Phone:     "111-1111",
+		Contacted: false,
 	}
 	customerJSON, _ := json.Marshal(initialCustomer)
 	req := httptest.NewRequest(http.MethodPost, "/customers", bytes.NewBuffer(customerJSON))
@@ -242,41 +237,315 @@ func TestUpdateCustomer(t *testing.T) {
 	var createdCustomer models.Customer
 	json.NewDecoder(rr.Body).Decode(&createdCustomer)
 
-	updatedCustomer := models.Customer {
-		ID: createdCustomer.ID,
-		Name: "New Name",
-		Role: "New Role",
-		Email: "new@example.com",
-		Phone: "222-2222",
+	updatedCustomer := models.Customer{
+		ID:        createdCustomer.ID,
+		Name:      "New Name",
+		Role:      "New Role",
+		Email:     "new@example.com",
+		Phone:     "222-2222",
 		Contacted: true,
 	}
 
 	updateJson, _ := json.Marshal(updatedCustomer)
-	updateReq := httptest.NewRequest(http.MethodPut, "/customers" + updatedCustomer.ID, bytes.NewBuffer(updateJson))
+	updateReq := httptest.NewRequest(http.MethodPut, "/customers/"+updatedCustomer.ID, bytes.NewBuffer(updateJson))
+	updateReq = mux.SetURLVars(updateReq, map[string]string{"id": updatedCustomer.ID})
 	updateRR := httptest.NewRecorder()
 	h.UpdateCustomer(updateRR, updateReq)
 
-	if updateRR.Code != http.StatusAccepted {
-		t.Errorf("Expected status 202, got %d", updateRR.Code)
+	if updateRR.Code != http.StatusOK {
+		t.Errorf("Expected status 200, got %d", updateRR.Code)
 	}
 
 	var dbCustomer models.Customer
 	row := db.QueryRow("SELECT id, name, role, email, phone, contacted FROM customers WHERE id = ?", createdCustomer.ID)
 	err := row.Scan(&dbCustomer.ID, &dbCustomer.Name, &dbCustomer.Role, &dbCustomer.Email, &dbCustomer.Phone, &dbCustomer.Contacted)
 	if err != nil {
-    	t.Errorf("Could not find customer in database: %v", err)
+		t.Errorf("Could not find customer in database: %v", err)
 	}
 
 	if dbCustomer.Name != "New Name" {
-    	t.Errorf("Expected name 'New Name', got '%s'", dbCustomer.Name)
+		t.Errorf("Expected name 'New Name', got '%s'", dbCustomer.Name)
 	}
 	if dbCustomer.Role != "New Role" {
-    	t.Errorf("Expected role 'New Role', got '%s'", dbCustomer.Role)
+		t.Errorf("Expected role 'New Role', got '%s'", dbCustomer.Role)
 	}
 	if dbCustomer.Email != "new@example.com" {
-    	t.Errorf("Expected email 'new@example.com', got '%s'", dbCustomer.Email)
+		t.Errorf("Expected email 'new@example.com', got '%s'", dbCustomer.Email)
 	}
 	if !dbCustomer.Contacted {
-    	t.Errorf("Expected Contacted to be true")
+		t.Errorf("Expected Contacted to be true")
+	}
+}
+
+// ---- helpers for the error-path tests below ----
+
+// seedCustomer inserts a customer with the given id and email and returns the id.
+func seedCustomer(t *testing.T, db *sql.DB, id, email string) string {
+	t.Helper()
+	_, err := db.Exec(`INSERT INTO customers (id, name, role, email, phone, contacted)
+	                   VALUES (?, ?, ?, ?, ?, ?)`, id, "Seed "+id, "Role", email, "555-0000", false)
+	if err != nil {
+		t.Fatalf("seedCustomer: %v", err)
+	}
+	return id
+}
+
+// do builds a request, runs it through the handler and returns the recorder.
+// id is set as the {id} URL variable the way gorilla/mux would.
+func do(t *testing.T, handler http.HandlerFunc, method, id string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatalf("encode body: %v", err)
+		}
+	}
+	req := httptest.NewRequest(method, "/customers/"+id, &buf)
+	if id != "" {
+		req = mux.SetURLVars(req, map[string]string{"id": id})
+	}
+	rr := httptest.NewRecorder()
+	handler(rr, req)
+	return rr
+}
+
+func customerByID(t *testing.T, db *sql.DB, id string) models.Customer {
+	t.Helper()
+	var c models.Customer
+	err := db.QueryRow("SELECT id, name, role, email, phone, contacted FROM customers WHERE id = ?", id).
+		Scan(&c.ID, &c.Name, &c.Role, &c.Email, &c.Phone, &c.Contacted)
+	if err != nil {
+		t.Fatalf("customerByID(%q): %v", id, err)
+	}
+	return c
+}
+
+func validCustomer(email string) models.Customer {
+	return models.Customer{Name: "Valid Name", Role: "Role", Email: email, Phone: "555-1111"}
+}
+
+// ---- PUT /customers/{id} ----
+
+func TestUpdateCustomer_URLIDWinsOverBodyID(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	h := NewHandlers(db)
+	seedCustomer(t, db, "1", "one@example.com")
+	seedCustomer(t, db, "2", "two@example.com")
+
+	// URL says customer 1, body claims to be customer 2.
+	body := validCustomer("updated@example.com")
+	body.ID = "2"
+	rr := do(t, h.UpdateCustomer, http.MethodPut, "1", body)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	if got := customerByID(t, db, "1"); got.Email != "updated@example.com" {
+		t.Errorf("customer 1 email = %q, want it updated", got.Email)
+	}
+	if got := customerByID(t, db, "2"); got.Email != "two@example.com" {
+		t.Errorf("customer 2 was modified (email = %q); the body id must be ignored", got.Email)
+	}
+}
+
+func TestUpdateCustomer_ReturnsUpdatedRecord(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	h := NewHandlers(db)
+	seedCustomer(t, db, "1", "one@example.com")
+
+	rr := do(t, h.UpdateCustomer, http.MethodPut, "1", validCustomer("new@example.com"))
+
+	var got models.Customer
+	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.ID != "1" || got.Name != "Valid Name" || got.Email != "new@example.com" {
+		t.Errorf("response = %+v, want the NEW values with id 1 (not the old record)", got)
+	}
+}
+
+func TestUpdateCustomer_ValidationFails(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	h := NewHandlers(db)
+	seedCustomer(t, db, "1", "one@example.com")
+
+	// The body carries an id so the ONLY thing that can reject it is validation.
+	blank := models.Customer{ID: "1", Name: "  ", Email: "x@example.com"}
+	rr := do(t, h.UpdateCustomer, http.MethodPut, "1", blank)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rr.Code)
+	}
+	if got := customerByID(t, db, "1"); got.Name != "Seed 1" {
+		t.Errorf("name = %q; an invalid update must not change the record", got.Name)
+	}
+}
+
+func TestUpdateCustomer_BadJSON(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	h := NewHandlers(db)
+	seedCustomer(t, db, "1", "one@example.com")
+
+	req := httptest.NewRequest(http.MethodPut, "/customers/1", strings.NewReader("{not json"))
+	req = mux.SetURLVars(req, map[string]string{"id": "1"})
+	rr := httptest.NewRecorder()
+	h.UpdateCustomer(rr, req)
+
+	if rr.Code != http.StatusUnprocessableEntity {
+		t.Errorf("status = %d, want 422", rr.Code)
+	}
+}
+
+func TestUpdateCustomer_NotFound(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	h := NewHandlers(db)
+
+	rr := do(t, h.UpdateCustomer, http.MethodPut, "nope", validCustomer("a@example.com"))
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", rr.Code)
+	}
+}
+
+func TestUpdateCustomer_DuplicateEmail(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	h := NewHandlers(db)
+	seedCustomer(t, db, "1", "one@example.com")
+	seedCustomer(t, db, "2", "two@example.com")
+
+	rr := do(t, h.UpdateCustomer, http.MethodPut, "2", validCustomer("one@example.com"))
+	if rr.Code != http.StatusConflict {
+		t.Errorf("status = %d, want 409", rr.Code)
+	}
+}
+
+func TestUpdateCustomer_DatabaseDown(t *testing.T) {
+	db := setupTestDB(t)
+	h := NewHandlers(db)
+	_ = db.Close()
+
+	rr := do(t, h.UpdateCustomer, http.MethodPut, "1", validCustomer("a@example.com"))
+	assertGenericServerError(t, rr)
+}
+
+// ---- DELETE /customers/{id} ----
+
+func TestDeleteCustomer_NotFound(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	h := NewHandlers(db)
+
+	rr := do(t, h.DeleteCustomer, http.MethodDelete, "nope", nil)
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", rr.Code)
+	}
+}
+
+func TestDeleteCustomer_DeleteFails(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	h := NewHandlers(db)
+	seedCustomer(t, db, "1", "one@example.com")
+	// A trigger that makes every DELETE fail lets us reach the "lookup worked,
+	// delete failed" path, which used to be reported as success (200).
+	if _, err := db.Exec(`CREATE TRIGGER block_delete BEFORE DELETE ON customers
+	                      BEGIN SELECT RAISE(ABORT, 'delete blocked'); END;`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	rr := do(t, h.DeleteCustomer, http.MethodDelete, "1", nil)
+
+	assertGenericServerError(t, rr)
+	customerByID(t, db, "1") // still there (fails the test if it was removed)
+}
+
+// ---- GET ----
+
+func TestRetrieveSingleCustomer_NotFound(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	h := NewHandlers(db)
+
+	rr := do(t, h.RetrieveSingleCustomer, http.MethodGet, "nope", nil)
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", rr.Code)
+	}
+}
+
+func TestRetrieveSingleCustomer_DatabaseDown(t *testing.T) {
+	db := setupTestDB(t)
+	h := NewHandlers(db)
+	_ = db.Close()
+
+	// A broken database used to be reported as 404 "not found".
+	rr := do(t, h.RetrieveSingleCustomer, http.MethodGet, "1", nil)
+	assertGenericServerError(t, rr)
+}
+
+func TestRetrieveAllCustomers_DatabaseDown(t *testing.T) {
+	db := setupTestDB(t)
+	h := NewHandlers(db)
+	_ = db.Close()
+
+	// This used to be reported as 204 No Content.
+	rr := do(t, h.RetrieveAllCustomers, http.MethodGet, "", nil)
+	assertGenericServerError(t, rr)
+}
+
+// ---- POST /customers ----
+
+func TestCreateNewCustomer_DuplicateEmail(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	h := NewHandlers(db)
+	seedCustomer(t, db, "1", "taken@example.com")
+
+	rr := do(t, h.CreateNewCustomer, http.MethodPost, "", validCustomer("taken@example.com"))
+	if rr.Code != http.StatusConflict {
+		t.Errorf("status = %d, want 409", rr.Code)
+	}
+}
+
+func TestCreateNewCustomer_ValidationFails(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	h := NewHandlers(db)
+
+	rr := do(t, h.CreateNewCustomer, http.MethodPost, "", models.Customer{Name: ""})
+	if rr.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rr.Code)
+	}
+}
+
+func TestCreateNewCustomer_BadJSON(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	h := NewHandlers(db)
+
+	req := httptest.NewRequest(http.MethodPost, "/customers", strings.NewReader("{not json"))
+	rr := httptest.NewRecorder()
+	h.CreateNewCustomer(rr, req)
+	if rr.Code != http.StatusUnprocessableEntity {
+		t.Errorf("status = %d, want 422", rr.Code)
+	}
+}
+
+// assertGenericServerError checks for a 500 whose body does not leak internal
+// details (SQL, driver or file-path text) to the client.
+func assertGenericServerError(t *testing.T, rr *httptest.ResponseRecorder) {
+	t.Helper()
+	if rr.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", rr.Code)
+	}
+	body := rr.Body.String()
+	for _, leaked := range []string{"sql", "sqlite", "closed", "trigger", "blocked", "SELECT", "customers"} {
+		if strings.Contains(strings.ToLower(body), strings.ToLower(leaked)) {
+			t.Errorf("response body %q leaks internal detail %q", body, leaked)
+		}
 	}
 }

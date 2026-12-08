@@ -2,14 +2,16 @@ package handlers
 
 // Business Logic and Handler currently
 import (
-	"CRMBackendProject/models"
 	"CRMBackendProject/internal/database"
+	"CRMBackendProject/models"
+	"database/sql"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
-	"database/sql"
+
 	"github.com/gorilla/mux"
 )
 
@@ -34,55 +36,49 @@ func ShowHomePage(writer http.ResponseWriter, req *http.Request) {
 func (h *Handlers) RetrieveAllCustomers(writer http.ResponseWriter, _ *http.Request) {
 	customers, err := database.GetAllCustomers(h.db)
 	if err != nil {
-		writeResponse(writer, customers, http.StatusNoContent)
+		writeStoreError(writer, "retrieve all customers", err)
 		return
 	}
 	writeResponse(writer, customers, http.StatusOK)
 }
 
 func (h *Handlers) RetrieveSingleCustomer(writer http.ResponseWriter, req *http.Request) {
-	// Handler logic
 	id := extractOne("id", req)
 
 	cst, err := database.GetCustomer(id, h.db)
 	if err != nil {
-		writeResponse(writer, cst, http.StatusNotFound)
+		writeStoreError(writer, "retrieve customer", err)
 		return
 	}
 	writeResponse(writer, cst, http.StatusOK)
 }
 
 func (h *Handlers) CreateNewCustomer(writer http.ResponseWriter, req *http.Request) {
-	// 1. set content-type to JSON
-	writer.Header().Set("Content-Type", "application/json")
-
-	// 2. keep track of new entry so that it can be added to dictionary map
+	// 1. keep track of the new entry so it can be validated and stored
 	var newEntry models.Customer
 
-	err := json.NewDecoder(req.Body).Decode(&newEntry) // this is doing a lot of work. read the body, decode it and then assign it to newEntry
+	// 2. this does a lot of work: read the body, decode it and assign it to newEntry
+	err := json.NewDecoder(req.Body).Decode(&newEntry)
 	if err != nil {
 		writeResponse(writer, newEntry, http.StatusUnprocessableEntity)
 		return
 	}
-	// 3. Validate new entry (i.e. name and role cannot be empty)
-	validationError := newEntry.Validate()
-	if validationError != nil {
-		fmt.Printf("Erorr: %s", validationError.Error())
+	// 3. Validate new entry (i.e. name and email/phone cannot be empty)
+	if validationError := newEntry.Validate(); validationError != nil {
+		slog.Warn("create customer: validation failed", "err", validationError)
 		writeResponse(writer, newEntry, http.StatusBadRequest)
 		return
 	}
-	// 5. Add new entry to dictionary map if it doesn't already exist
+	// 4. Store it; the database generates the id
 	key, err := database.InsertCustomer(newEntry, h.db)
 	if err != nil {
-		fmt.Printf("Error: %s", err)
-		writer.WriteHeader(http.StatusBadRequest)
+		writeStoreError(writer, "create customer", err)
 		return
 	}
 	newEntry.ID = key
 
-	// 6. Return updated customer record
-	writer.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(writer).Encode(newEntry)
+	// 5. Return the new customer record
+	writeResponse(writer, newEntry, http.StatusCreated)
 }
 
 func (h *Handlers) DeleteCustomer(writer http.ResponseWriter, req *http.Request) {
@@ -94,38 +90,52 @@ func (h *Handlers) DeleteCustomer(writer http.ResponseWriter, req *http.Request)
 	}
 	cst, err := database.GetCustomer(id, h.db)
 	if err != nil {
-		writeResponse(writer, cst, http.StatusNotFound)
+		writeStoreError(writer, "delete customer (lookup)", err)
 		return
 	}
 
-	_ = database.DeleteCustomer(cst.ID, h.db)
+	if err := database.DeleteCustomer(cst.ID, h.db); err != nil {
+		writeStoreError(writer, "delete customer", err)
+		return
+	}
 	writeResponse(writer, cst, http.StatusOK)
 }
 
 func (h *Handlers) UpdateCustomer(writer http.ResponseWriter, req *http.Request) {
-	// this works fine now, but I assume will have to be pulled from a db later and will need error handling
+	// The id in the URL (/customers/{id}) is the source of truth for which
+	// customer is being updated; any id in the JSON body is ignored.
+	id := extractOne("id", req)
+	// NOTE: Validation of id
+	if id == "" {
+		writeResponse(writer, id, http.StatusBadRequest)
+		return
+	}
+
 	var newEntry models.Customer
 	err := json.NewDecoder(req.Body).Decode(&newEntry)
 	if err != nil {
 		writeResponse(writer, newEntry, http.StatusUnprocessableEntity)
 		return
 	}
-	// NOTE: Validation of id
-	if newEntry.ID == "" {
+	newEntry.ID = id
+
+	// An update must obey the same rules as a create.
+	if validationError := newEntry.Validate(); validationError != nil {
+		slog.Warn("update customer: validation failed", "id", id, "err", validationError)
 		writeResponse(writer, newEntry, http.StatusBadRequest)
 		return
 	}
-	cst, err := database.GetCustomer(newEntry.ID, h.db)
-	if err != nil {
-		writeResponse(writer, newEntry.ID, http.StatusNotFound)
+
+	// No separate existence check: UpdateCustomer returns ErrNotFound when no
+	// row matches, which also avoids a window where another request deletes the
+	// row between a lookup and the update.
+	if err := database.UpdateCustomer(newEntry, h.db); err != nil {
+		writeStoreError(writer, "update customer", err)
 		return
 	}
-	err = database.UpdateCustomer(newEntry, h.db)
-	if err != nil {
-		writer.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	writeResponse(writer, cst, http.StatusAccepted)
+	// 200 OK with the updated record: the update has finished, so 202
+	// Accepted ("will be processed later") would be wrong.
+	writeResponse(writer, newEntry, http.StatusOK)
 }
 
 // NOTE: - Keep helpers at the bottom of the page
@@ -135,6 +145,22 @@ func writeResponse(writer http.ResponseWriter, data any, statusCode int) {
 	_ = json.NewEncoder(writer).Encode(data)
 }
 
+// writeStoreError maps an error from the database layer to an HTTP response.
+// Known conditions get a specific status and a client-safe message. Anything
+// else is logged in full here (server-side) and the client only sees a generic
+// 500, so internal details never leak into a response body.
+func writeStoreError(writer http.ResponseWriter, op string, err error) {
+	switch {
+	case errors.Is(err, database.ErrNotFound):
+		writeResponse(writer, map[string]string{"error": "customer not found"}, http.StatusNotFound)
+	case errors.Is(err, database.ErrDuplicateEmail):
+		writeResponse(writer, map[string]string{"error": "a customer with that email already exists"}, http.StatusConflict)
+	default:
+		slog.Error("database error", "op", op, "err", err)
+		writeResponse(writer, map[string]string{"error": "internal server error"}, http.StatusInternalServerError)
+	}
+}
+
 func extractOne(key string, req *http.Request) string {
 	params := mux.Vars(req) // this only needs to run one time
 	value := params[key]
@@ -142,4 +168,5 @@ func extractOne(key string, req *http.Request) string {
 }
 
 // QUESTIONS:
-// 1. Why use unmarshal instead of decode?  answer: For HTML, Decode is preferred, especially for large payloads, as it streams the data directly from the request body.
+// 1. Why use Decode instead of Unmarshal?  answer: Unmarshal needs the whole body already in memory as a []byte.
+// Decode reads straight from the request body (an io.Reader) as a stream, which suits request payloads.
